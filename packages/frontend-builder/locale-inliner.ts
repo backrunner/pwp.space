@@ -5,6 +5,7 @@
 
 import * as fs from 'fs/promises';
 import * as path from 'node:path';
+import { createHash } from 'node:crypto';
 import MagicString from 'magic-string';
 import { collectModifications } from './locale-inliner/collect-modifications.js';
 import { applyWithLocale } from './locale-inliner/apply-with-locale.js';
@@ -100,10 +101,20 @@ export class LocaleInliner {
 
 	async saveAllLocales(locales: Record<string, Locale>) {
 		const localeNames = Object.keys(locales);
-		for (const localeName of localeNames) {
-			this.logger.info(`Creating bundle for ${localeName}`);
-			await this.saveLocale(localeName, locales[localeName]);
-		}
+		await Promise.all(localeNames.map(localeName => fs.mkdir(path.join(this.outputDir, localeName), { recursive: true })));
+
+		this.logger.info(`Creating bundles for ${localeNames.length} locales`);
+
+		let nextIndex = 0;
+		const concurrency = Math.min(16, this.chunks.length);
+		const workers = Array.from({ length: concurrency }, async () => {
+			while (nextIndex < this.chunks.length) {
+				const chunk = this.chunks[nextIndex++];
+				await this.#saveChunkAcrossLocales(chunk, localeNames, locales);
+			}
+		});
+		await Promise.all(workers);
+
 		this.logger.info('Done');
 	}
 
@@ -115,11 +126,51 @@ export class LocaleInliner {
 			if (chunk.sourceCode == null || !chunk.modifications) {
 				throw new Error(`Source code or modifications for ${chunk.fileName} is not available.`);
 			}
+			const destPath = path.join(this.outputDir, localeName, chunk.fileName);
+			if (chunk.modifications.length === 0) {
+				await linkOrCopyFile(path.join(this.outputDir, this.scriptsDir, chunk.fileName), destPath);
+				continue;
+			}
 			const fileLogger = localeLogger.prefixed(`${chunk.fileName} (${chunk.chunkName}): `);
 			const magicString = new MagicString(chunk.sourceCode);
 			applyWithLocale(magicString, chunk.modifications, localeName, localeJson, fileLogger);
 
-			await fs.writeFile(path.join(this.outputDir, localeName, chunk.fileName), magicString.toString());
+			await fs.writeFile(destPath, magicString.toString());
+		}
+	}
+
+	async #saveChunkAcrossLocales(chunk: ScriptChunk, localeNames: string[], locales: Record<string, Locale>) {
+		if (chunk.sourceCode == null || !chunk.modifications) {
+			throw new Error(`Source code or modifications for ${chunk.fileName} is not available.`);
+		}
+		const srcPath = path.join(this.outputDir, this.scriptsDir, chunk.fileName);
+		if (chunk.modifications.length === 0) {
+			for (const localeName of localeNames) {
+				await linkOrCopyFile(srcPath, path.join(this.outputDir, localeName, chunk.fileName));
+			}
+			return;
+		}
+
+		// Deduplicate chunks whose emitted JS is identical across multiple locales (e.g. fallback locales)
+		const writtenByHash = new Map<string, string>([
+			[hashContent(chunk.sourceCode), srcPath],
+		]);
+
+		for (const localeName of localeNames) {
+			const localeLogger = localeName === 'ja-JP' ? this.logger : blankLogger; // we want to log for single locale only
+			const fileLogger = localeLogger.prefixed(`${chunk.fileName} (${chunk.chunkName}): `);
+			const magicString = new MagicString(chunk.sourceCode);
+			applyWithLocale(magicString, chunk.modifications, localeName, locales[localeName], fileLogger);
+			const output = magicString.toString();
+			const contentHash = hashContent(output);
+			const destPath = path.join(this.outputDir, localeName, chunk.fileName);
+			const existingPath = writtenByHash.get(contentHash);
+			if (existingPath != null) {
+				await linkOrCopyFile(existingPath, destPath);
+			} else {
+				await fs.writeFile(destPath, output);
+				writtenByHash.set(contentHash, destPath);
+			}
 		}
 	}
 
@@ -184,3 +235,33 @@ export type TextModification = {
 	end: number;
 	localizedOnly: true;
 };
+
+const LINK_FALLBACK_CODES = new Set(['EXDEV', 'EPERM', 'ENOSYS', 'EMLINK', 'EACCES']);
+
+/**
+ * Computes a SHA-256 hex digest for deduplicating identical localized chunk outputs.
+ */
+function hashContent(content: string): string {
+	return createHash('sha256').update(content).digest('hex');
+}
+
+/**
+ * Hardlinks src to dest when supported, falling back to copying if hardlinking is unavailable.
+ */
+async function linkOrCopyFile(src: string, dest: string, allowReplace = true): Promise<void> {
+	try {
+		await fs.link(src, dest);
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException).code;
+		if (allowReplace && code === 'EEXIST') {
+			await fs.rm(dest, { force: true });
+			await linkOrCopyFile(src, dest, false);
+			return;
+		}
+		if (code != null && LINK_FALLBACK_CODES.has(code)) {
+			await fs.copyFile(src, dest);
+			return;
+		}
+		throw err;
+	}
+}
