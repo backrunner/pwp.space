@@ -83,12 +83,27 @@ export class Resolver {
 	}
 
 	@bindThis
-	public async resolveCollection(value: string | IObject): Promise<ICollection | IOrderedCollection> {
+	public async resolveCollection(value: string | IObject, expectedOriginUri?: string): Promise<ICollection | IOrderedCollection> {
+		const expectedHost = expectedOriginUri != null ? this.utilityService.punyHost(expectedOriginUri) : null;
+
+		if (expectedHost != null) {
+			if (typeof value === 'string') {
+				if (this.utilityService.punyHost(value) !== expectedHost) {
+					throw new IdentifiableError('f100eccf-f347-43fb-9b45-96a0831fb635', `invalid collection ${value}: host does not match ${expectedOriginUri}`);
+				}
+			} else if (typeof value.id === 'string' && this.utilityService.punyHost(value.id) !== expectedHost) {
+				throw new IdentifiableError('f100eccf-f347-43fb-9b45-96a0831fb635', `invalid collection ${value.id}: host does not match ${expectedOriginUri}`);
+			}
+		}
+
 		const collection = typeof value === 'string'
 			? await this.resolve(value)
 			: value;
 
 		if (isCollectionOrOrderedCollection(collection)) {
+			if (expectedHost != null && typeof collection.id === 'string' && this.utilityService.punyHost(collection.id) !== expectedHost) {
+				throw new IdentifiableError('f100eccf-f347-43fb-9b45-96a0831fb635', `invalid collection ${collection.id}: host does not match ${expectedOriginUri}`);
+			}
 			return collection;
 		} else {
 			throw new IdentifiableError('f100eccf-f347-43fb-9b45-96a0831fb635', `unrecognized collection type: ${collection.type}`);
@@ -141,6 +156,15 @@ export class Resolver {
 				object['@context'] !== 'https://www.w3.org/ns/activitystreams'
 		) {
 			throw new IdentifiableError('72180409-793c-4973-868e-5a118eb5519b', 'invalid response');
+		}
+
+		if (typeof object.id !== 'string' || object.id.length === 0) {
+			throw new IdentifiableError('72180409-793c-4973-868e-5a118eb5519b', `invalid AP object ${value}: missing id`);
+		}
+
+		const finalHost = this.utilityService.extractDbHost(object.id);
+		if (finalHost !== host && !this.utilityService.isFederationAllowedHost(finalHost)) {
+			throw new IdentifiableError('09d79f9e-64f1-4316-9cfa-e75c4d091574', `cannot fetch AP object ${value}: redirected to blocked instance ${finalHost}`);
 		}
 
 		return object;

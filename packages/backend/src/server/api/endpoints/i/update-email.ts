@@ -25,6 +25,7 @@ export const meta = {
 	limit: {
 		duration: ms('1hour'),
 		max: 3,
+		minInterval: ms('1sec'),
 	},
 
 	errors: {

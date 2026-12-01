@@ -25,6 +25,8 @@ function createReply() {
 function createService(options: {
 	user?: { id: string; isSuspended: boolean; approved: boolean } | null;
 	approvalRequiredForSignup?: boolean;
+	enableIpRateLimit?: boolean;
+	rateLimitResult?: unknown;
 } = {}) {
 	const authenticateService = {
 		authenticate: vi.fn().mockResolvedValue([options.user ?? null, null]),
@@ -36,20 +38,29 @@ function createService(options: {
 	const metaService = {
 		fetch: vi.fn().mockResolvedValue({ approvalRequiredForSignup: options.approvalRequiredForSignup ?? false }),
 	};
+	const rateLimiterService = {
+		limit: vi.fn().mockResolvedValue(options.rateLimitResult ?? null),
+	};
+	const roleService = {
+		getUserPolicies: vi.fn().mockResolvedValue({ rateLimitFactor: 1 }),
+	};
+	const config = {
+		enableIpRateLimit: options.enableIpRateLimit ?? true,
+	};
 	const apiLoggerService = { logger: new Logger('api') };
 
 	const service = new ApiCallService(
 		{} as never,
-		{} as never,
+		config as never,
 		{} as never,
 		authenticateService as never,
 		metaService as never,
-		{} as never,
-		{} as never,
+		rateLimiterService as never,
+		roleService as never,
 		apiLoggerService as never,
 		telemetryService as never,
 	);
-	return { service, telemetryService };
+	return { service, telemetryService, rateLimiterService };
 }
 
 describe('ApiCallService structured error logging', () => {
@@ -133,6 +144,77 @@ describe('ApiCallService structured error logging', () => {
 			service.dispose();
 			envOption.quiet = previousQuiet;
 			logManager.setBackend(new PrettyConsoleBackend({ output: () => undefined }));
+		}
+	});
+
+	test('applies fallback rate limit to endpoints without meta.limit', async () => {
+		const { service, rateLimiterService } = createService({
+			enableIpRateLimit: true,
+		});
+		try {
+			const reply = createReply();
+			const endpoint = {
+				name: 'notes/show',
+				meta: {},
+				params: {},
+				exec: vi.fn().mockResolvedValue({ id: 'note-1' }),
+			};
+			const request = {
+				method: 'POST',
+				body: {},
+				query: {},
+				headers: {},
+				ip: '203.0.113.10',
+			};
+
+			await service.handleRequest(endpoint as never, request as never, reply as never);
+
+			expect(rateLimiterService.limit).toHaveBeenCalledWith(
+				{ duration: 60_000, max: 300, key: 'notes/show' },
+				expect.any(String),
+				1,
+			);
+			expect(endpoint.exec).toHaveBeenCalledOnce();
+		} finally {
+			service.dispose();
+		}
+	});
+
+	test('returns 429 with Retry-After when fallback rate limit triggers', async () => {
+		const resetMs = Date.now() + 5000;
+		const { service } = createService({
+			enableIpRateLimit: true,
+			rateLimitResult: {
+				code: 'RATE_LIMIT_EXCEEDED',
+				info: { remaining: 0, total: 10, reset: Math.ceil(resetMs / 1000), resetMs },
+			},
+		});
+		try {
+			const reply = createReply();
+			const endpoint = {
+				name: 'notes/show',
+				meta: {},
+				params: {},
+				exec: vi.fn(),
+			};
+			const request = {
+				method: 'POST',
+				body: {},
+				query: {},
+				headers: {},
+				ip: '203.0.113.10',
+			};
+
+			await service.handleRequest(endpoint as never, request as never, reply as never);
+
+			expect(reply.code).toHaveBeenCalledWith(429);
+			expect(reply.header).toHaveBeenCalledWith('Retry-After', expect.stringMatching(/^[1-9]\d*$/));
+			expect(reply.send).toHaveBeenCalledWith({
+				error: expect.objectContaining({ code: 'RATE_LIMIT_EXCEEDED' }),
+			});
+			expect(endpoint.exec).not.toHaveBeenCalled();
+		} finally {
+			service.dispose();
 		}
 	});
 });

@@ -19,10 +19,16 @@ import { VideoProcessingService } from '@/core/VideoProcessingService.js';
 import { LoggerService } from '@/core/LoggerService.js';
 import { bindThis } from '@/decorators.js';
 import { handleRequestRedirectToOmitSearch } from '@/misc/fastify-hook-handlers.js';
+import { getIpHash } from '@/misc/get-ip-hash.js';
+import { AuthenticateService } from '@/server/api/AuthenticateService.js';
+import { RateLimiterService } from '@/server/api/RateLimiterService.js';
+import type { IEndpointMeta } from '@/server/api/endpoints.js';
 import { FileServerDriveHandler } from './file/FileServerDriveHandler.js';
 import { FileServerFileResolver } from './file/FileServerFileResolver.js';
 import { FileServerProxyHandler } from './file/FileServerProxyHandler.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply, FastifyPluginOptions } from 'fastify';
+
+type FileRateLimitGroup = '/files/' | '/proxy/';
 
 @Injectable()
 export class FileServerService {
@@ -46,6 +52,8 @@ export class FileServerService {
 		private videoProcessingService: VideoProcessingService,
 		private internalStorageService: InternalStorageService,
 		private loggerService: LoggerService,
+		private rateLimiterService: RateLimiterService,
+		private authenticateService: AuthenticateService,
 	) {
 		this.logger = this.loggerService.getLogger('server', 'gray');
 		this.assets = resolve(this.config.rootDir, 'packages/backend/src/server/file/assets');
@@ -91,6 +99,8 @@ export class FileServerService {
 			});
 
 			fastify.get<{ Params: { key: string; } }>('/files/:key', async (request, reply) => {
+				if (!await this.checkRateLimit(request, reply, '/files/', request.params.key)) return reply;
+
 				return await this.driveHandler.handle(request, reply)
 					.catch(err => this.errorHandler(request, reply, err));
 			});
@@ -104,11 +114,84 @@ export class FileServerService {
 			Params: { url: string; };
 			Querystring: { url?: string; };
 		}>('/proxy/:url*', async (request, reply) => {
+			const rawUrl = typeof request.query.url === 'string'
+				? request.query.url
+				: `https://${request.params.url}`;
+			let resourceKey = rawUrl;
+			try {
+				const parsed = new URL(rawUrl);
+				parsed.username = '';
+				parsed.password = '';
+				resourceKey = parsed.href;
+			} catch {
+				// Use raw string as key when URL is malformed
+			}
+
+			if (!await this.checkRateLimit(request, reply, '/proxy/', resourceKey)) return reply;
+
 			return await this.proxyHandler.handle(request, reply)
 				.catch(err => this.errorHandler(request, reply, err));
 		});
 
 		done();
+	}
+
+	@bindThis
+	private async checkRateLimit(
+		request: FastifyRequest,
+		reply: FastifyReply,
+		group: FileRateLimitGroup,
+		resource: string,
+	): Promise<boolean> {
+		const query = (request.query ?? {}) as Record<string, unknown>;
+		const token = request.headers.authorization?.startsWith('Bearer ')
+			? request.headers.authorization.slice(7)
+			: typeof query['i'] === 'string'
+				? query['i']
+				: undefined;
+
+		const [user] = await this.authenticateService.authenticate(token).catch(() => [null, null] as const);
+		const actor = user?.id ?? (this.config.enableIpRateLimit ? getIpHash(request.ip) : null);
+		if (actor == null) {
+			return true;
+		}
+
+		const resourceLimit = {
+			key: `${group}${resource}`,
+			max: group === '/files/' ? 120 : 30,
+			duration: 1000 * 60 * 10,
+		};
+		if (!await this.checkLimit(reply, actor, resourceLimit)) {
+			return false;
+		}
+
+		const sharedLimit = {
+			key: group,
+			max: 3600,
+			duration: 1000 * 60 * 60,
+		};
+		return await this.checkLimit(reply, actor, sharedLimit);
+	}
+
+	@bindThis
+	private async checkLimit(
+		reply: FastifyReply,
+		actor: string,
+		limit: NonNullable<IEndpointMeta['limit']> & { key: NonNullable<string> },
+	): Promise<boolean> {
+		const rateLimit = await this.rateLimiterService.limit(limit, actor);
+		if (rateLimit == null) {
+			return true;
+		}
+
+		const cooldownInSeconds = Math.ceil((rateLimit.info.resetMs - Date.now()) / 1000);
+		reply.header('Retry-After', Math.max(cooldownInSeconds, 0).toString(10));
+		reply.code(429);
+		reply.send({
+			message: 'Rate limit exceeded. Please try again later.',
+			code: 'RATE_LIMIT_EXCEEDED',
+		});
+		return false;
 	}
 
 	@bindThis

@@ -19,7 +19,10 @@ import { bindThis } from '@/decorators.js';
 import type Logger from '@/logger.js';
 import { validateContentTypeSetAsActivityPub } from '@/core/activitypub/misc/validator.js';
 import { assertActivityMatchesUrl, FetchAllowSoftFailMask as FetchAllowSoftFailMask } from '@/core/activitypub/misc/check-against-url.js';
+import { assertApUrl } from '@/core/activitypub/misc/assert-ap-url.js';
 import { parseUntrustedHtml } from '@/misc/parse-untrusted-html.js';
+import { IdentifiableError } from '@/misc/identifiable-error.js';
+import { StatusError } from '@/misc/status-error.js';
 import type { IObject } from './type.js';
 
 type Request = {
@@ -161,6 +164,8 @@ export class ApRequestService {
 
 	@bindThis
 	public async signedPost(user: { id: MiUser['id'] }, url: string, object: unknown, digest?: string): Promise<void> {
+		assertApUrl(url);
+
 		const body = typeof object === 'string' ? object : JSON.stringify(object);
 
 		const keypair = await this.userKeypairService.getUserKeypair(user.id);
@@ -191,25 +196,62 @@ export class ApRequestService {
 	 */
 	@bindThis
 	public async signedGet(url: string, user: { id: MiUser['id'] }, allowSoftfail: FetchAllowSoftFailMask = FetchAllowSoftFailMask.Strict, followAlternate?: boolean): Promise<unknown> {
+		assertApUrl(url);
+
 		const _followAlternate = followAlternate ?? true;
 		const keypair = await this.userKeypairService.getUserKeypair(user.id);
 
-		const req = await ApRequestCreator.createSignedGet({
-			key: {
-				privateKeyPem: keypair.privateKey,
-				keyId: `${this.config.url}/users/${user.id}#main-key`,
-			},
-			url,
-			additionalHeaders: {
-			},
-		});
+		const actuallyGet = async (thisUrl: string, redirectsRemaining: number) => {
+			assertApUrl(thisUrl);
 
-		const res = await this.httpRequestService.send(url, {
-			method: req.request.method,
-			headers: req.request.headers,
-		}, {
-			throwErrorWhenResponseNotOk: true,
-		});
+			if (!this.utilityService.isFederationAllowedUri(thisUrl)) {
+				const reason = thisUrl === url ? 'blocked instance' : 'redirected to blocked instance';
+				throw new IdentifiableError(
+					'09d79f9e-64f1-4316-9cfa-e75c4d091574',
+					`cannot fetch AP object ${url}: ${reason} ${this.utilityService.extractDbHost(thisUrl)}`,
+				);
+			}
+
+			const req = await ApRequestCreator.createSignedGet({
+				key: {
+					privateKeyPem: keypair.privateKey,
+					keyId: `${this.config.url}/users/${user.id}#main-key`,
+				},
+				url: thisUrl,
+				additionalHeaders: {
+				},
+			});
+
+			const response = await this.httpRequestService.send(thisUrl, {
+				method: req.request.method,
+				headers: req.request.headers,
+			}, {
+				throwErrorWhenResponseNotOk: true,
+				followRedirects: false,
+			});
+
+			if (response.ok) {
+				return {
+					res: response,
+					finalUrl: response.url || thisUrl,
+				};
+			}
+
+			const location = response.headers.get('location');
+			(response.body as { resume?: () => void } | null | undefined)?.resume?.();
+			if ([301, 302, 303, 307, 308].includes(response.status) && location) {
+				if (redirectsRemaining <= 0) {
+					throw new StatusError(`too many redirects from ${url}, stopping at ${thisUrl}`, response.status, response.statusText);
+				}
+
+				const nextUrl = new URL(location, thisUrl).href;
+				return await actuallyGet(nextUrl, redirectsRemaining - 1);
+			}
+
+			throw new StatusError(`request error from ${url} (redirected to ${thisUrl})`, response.status, response.statusText);
+		};
+
+		const { res, finalUrl } = await actuallyGet(url, 3);
 
 		//#region リクエスト先がhtmlかつactivity+jsonへのalternate linkタグがあるとき
 		const contentType = res.headers.get('content-type');
@@ -227,8 +269,15 @@ export class ApRequestService {
 				const alternate = document.querySelector('head > link[rel="alternate"][type="application/activity+json"]');
 				if (alternate) {
 					const href = alternate.getAttribute('href');
-					if (href && this.utilityService.punyHost(url) === this.utilityService.punyHost(href)) {
-						return await this.signedGet(href, user, allowSoftfail, false);
+					if (href) {
+						const resolvedHref = new URL(href, finalUrl).href;
+						const resolvedHost = this.utilityService.punyHost(resolvedHref);
+						if (
+							this.utilityService.punyHost(url) === resolvedHost
+							&& this.utilityService.punyHost(finalUrl) === resolvedHost
+						) {
+							return await this.signedGet(resolvedHref, user, allowSoftfail, false);
+						}
 					}
 				}
 			} catch (_) {
@@ -238,7 +287,6 @@ export class ApRequestService {
 		//#endregion
 
 		validateContentTypeSetAsActivityPub(res);
-		const finalUrl = res.url; // redirects may have been involved
 		const activity = await res.json() as IObject;
 
 		assertActivityMatchesUrl(url, activity, finalUrl, allowSoftfail);

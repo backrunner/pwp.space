@@ -34,6 +34,11 @@ const accessDenied = {
 	id: '56f35758-7dd5-468b-8439-5d6fb8ec9b8e',
 };
 
+const DEFAULT_ENDPOINT_LIMIT: NonNullable<IEndpointMeta['limit']> = {
+	duration: 60_000,
+	max: 300,
+};
+
 /**
  * multipartのpartを一時ファイルへ書き出す。
  * クライアントの問題により書き出しできなかった場合はエラーを返し、サーバーの問題により書き出しできなかった場合は例外を投げる。
@@ -367,7 +372,8 @@ export class ApiCallService implements OnApplicationShutdown {
 			throw new ApiError(accessDenied);
 		}
 
-		if (ep.meta.limit) {
+		const endpointLimit = ep.meta.limit ?? DEFAULT_ENDPOINT_LIMIT;
+		{
 			let limitActor: string | null = null;
 			if (user) {
 				limitActor = user.id;
@@ -379,7 +385,7 @@ export class ApiCallService implements OnApplicationShutdown {
 				limitActor = getIpHash(request.ip);
 			}
 
-			const limit = Object.assign({}, ep.meta.limit);
+			const limit = Object.assign({}, endpointLimit);
 
 			if (limit.key == null) {
 				(limit as any).key = ep.name;

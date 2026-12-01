@@ -31,6 +31,8 @@ import { IActivity } from '@/core/activitypub/type.js';
 import { isQuote, isRenote } from '@/misc/is-renote.js';
 import * as Acct from '@/misc/acct.js';
 import { FanoutTimelineEndpointService } from '@/core/FanoutTimelineEndpointService.js';
+import { ApDbResolverService } from '@/core/activitypub/ApDbResolverService.js';
+import { checkHttps } from '@/misc/check-https.js';
 import type { FastifyInstance, FastifyRequest, FastifyReply, FastifyPluginOptions, FastifyBodyParser } from 'fastify';
 import type { FindOptionsWhere } from 'typeorm';
 
@@ -77,8 +79,101 @@ export class ActivityPubServerService {
 		private userKeypairService: UserKeypairService,
 		private queryService: QueryService,
 		private fanoutTimelineEndpointService: FanoutTimelineEndpointService,
+		private apDbResolverService: ApDbResolverService,
 	) {
 		//this.createServer = this.createServer.bind(this);
+	}
+
+	@bindThis
+	private isLocalSystemActor(user: MiUser | null): boolean {
+		return user != null
+			&& user.host === null
+			&& (user.username === 'system.actor' || user.username === 'system.relay' || user.username === 'system.proxy');
+	}
+
+	@bindThis
+	private setCacheControl(reply: FastifyReply, maxAgeSec: number): void {
+		if (this.config.authorizedFetch) {
+			vary(reply.raw, 'Signature');
+			reply.header('Cache-Control', 'private, no-store');
+		} else {
+			reply.header('Cache-Control', `public, max-age=${maxAgeSec}`);
+		}
+	}
+
+	@bindThis
+	public async verifyAuthorizedFetch(request: FastifyRequest, reply: FastifyReply): Promise<boolean> {
+		if (!this.config.authorizedFetch) {
+			return true;
+		}
+
+		vary(reply.raw, 'Signature');
+		reply.header('Cache-Control', 'private, no-store');
+
+		let signature: httpSignature.IParsedSignature;
+		try {
+			signature = httpSignature.parseRequest(request.raw, {
+				headers: ['(request-target)', 'host', 'date'],
+				authorizationHeaderName: 'signature',
+				clockSkew: 43200,
+			});
+		} catch (_) {
+			reply.code(401);
+			return false;
+		}
+
+		if (!signature.params.headers.includes('host') || request.headers.host?.toLowerCase() !== this.config.host.toLowerCase()) {
+			reply.code(401);
+			return false;
+		}
+
+		if (typeof signature.keyId !== 'string' || signature.keyId.toLowerCase().startsWith('acct:')) {
+			reply.code(401);
+			return false;
+		}
+
+		let keyIdUrl: URL;
+		try {
+			keyIdUrl = new URL(signature.keyId);
+		} catch (_) {
+			reply.code(401);
+			return false;
+		}
+
+		if (!checkHttps(keyIdUrl.href)) {
+			reply.code(401);
+			return false;
+		}
+
+		const signerHost = this.utilityService.extractDbHost(keyIdUrl.href);
+		if (!this.utilityService.isFederationAllowedHost(signerHost)) {
+			reply.code(403);
+			return false;
+		}
+
+		let authUser = await this.apDbResolverService.getAuthUserFromKeyId(signature.keyId);
+		if (authUser == null && !this.utilityService.isSelfHost(signerHost)) {
+			const candidate = signature.keyId.replace(/#.*$/, '');
+			const resolved = await this.apDbResolverService.getAuthUserFromApId(candidate).catch(() => null);
+			if (resolved != null && resolved.key != null) {
+				authUser = {
+					user: resolved.user,
+					key: resolved.key,
+				};
+			}
+		}
+
+		if (authUser == null || authUser.key == null || authUser.user.isSuspended) {
+			reply.code(401);
+			return false;
+		}
+
+		if (!httpSignature.verifySignature(signature, authUser.key.keyPem)) {
+			reply.code(401);
+			return false;
+		}
+
+		return true;
 	}
 
 	@bindThis
@@ -199,6 +294,10 @@ export class ActivityPubServerService {
 			return;
 		}
 
+		if (!await this.verifyAuthorizedFetch(request, reply)) {
+			return;
+		}
+
 		const userId = request.params.user;
 
 		const cursor = request.query.cursor;
@@ -224,11 +323,11 @@ export class ActivityPubServerService {
 
 		if (profile.followersVisibility === 'private') {
 			reply.code(403);
-			reply.header('Cache-Control', 'public, max-age=30');
+			this.setCacheControl(reply, 30);
 			return;
 		} else if (profile.followersVisibility === 'followers') {
 			reply.code(403);
-			reply.header('Cache-Control', 'public, max-age=30');
+			this.setCacheControl(reply, 30);
 			return;
 		}
 		//#endregion
@@ -280,7 +379,7 @@ export class ActivityPubServerService {
 				user.followersCount,
 				`${partOf}?page=true`,
 			);
-			reply.header('Cache-Control', 'public, max-age=180');
+			this.setCacheControl(reply, 180);
 			this.setResponseType(request, reply);
 			return (this.apRendererService.addContext(rendered));
 		}
@@ -293,6 +392,10 @@ export class ActivityPubServerService {
 	) {
 		if (this.meta.federation === 'none') {
 			reply.code(403);
+			return;
+		}
+
+		if (!await this.verifyAuthorizedFetch(request, reply)) {
 			return;
 		}
 
@@ -321,11 +424,11 @@ export class ActivityPubServerService {
 
 		if (profile.followingVisibility === 'private') {
 			reply.code(403);
-			reply.header('Cache-Control', 'public, max-age=30');
+			this.setCacheControl(reply, 30);
 			return;
 		} else if (profile.followingVisibility === 'followers') {
 			reply.code(403);
-			reply.header('Cache-Control', 'public, max-age=30');
+			this.setCacheControl(reply, 30);
 			return;
 		}
 		//#endregion
@@ -377,7 +480,7 @@ export class ActivityPubServerService {
 				user.followingCount,
 				`${partOf}?page=true`,
 			);
-			reply.header('Cache-Control', 'public, max-age=180');
+			this.setCacheControl(reply, 180);
 			this.setResponseType(request, reply);
 			return (this.apRendererService.addContext(rendered));
 		}
@@ -387,6 +490,10 @@ export class ActivityPubServerService {
 	private async featured(request: FastifyRequest<{ Params: { user: string; }; }>, reply: FastifyReply) {
 		if (this.meta.federation === 'none') {
 			reply.code(403);
+			return;
+		}
+
+		if (!await this.verifyAuthorizedFetch(request, reply)) {
 			return;
 		}
 
@@ -421,7 +528,7 @@ export class ActivityPubServerService {
 			renderedNotes,
 		);
 
-		reply.header('Cache-Control', 'public, max-age=180');
+		this.setCacheControl(reply, 180);
 		this.setResponseType(request, reply);
 		return (this.apRendererService.addContext(rendered));
 	}
@@ -436,6 +543,10 @@ export class ActivityPubServerService {
 	) {
 		if (this.meta.federation === 'none') {
 			reply.code(403);
+			return;
+		}
+
+		if (!await this.verifyAuthorizedFetch(request, reply)) {
 			return;
 		}
 
@@ -537,7 +648,7 @@ export class ActivityPubServerService {
 				`${partOf}?page=true`,
 				`${partOf}?page=true&since_id=000000000000000000000000`,
 			);
-			reply.header('Cache-Control', 'public, max-age=180');
+			this.setCacheControl(reply, 180);
 			this.setResponseType(request, reply);
 			return (this.apRendererService.addContext(rendered));
 		}
@@ -569,6 +680,11 @@ export class ActivityPubServerService {
 			return;
 		}
 
+		const isSystemActor = this.isLocalSystemActor(user);
+		if (!isSystemActor && !await this.verifyAuthorizedFetch(request, reply)) {
+			return;
+		}
+
 		if (user == null) {
 			reply.code(404);
 			return;
@@ -584,7 +700,11 @@ export class ActivityPubServerService {
 			return;
 		}
 
-		reply.header('Cache-Control', 'public, max-age=180');
+		if (isSystemActor) {
+			reply.header('Cache-Control', 'public, max-age=180');
+		} else {
+			this.setCacheControl(reply, 180);
+		}
 		this.setResponseType(request, reply);
 		return (this.apRendererService.addContext(await this.apRendererService.renderPerson(user as MiLocalUser)));
 	}
@@ -639,7 +759,7 @@ export class ActivityPubServerService {
 		fastify.addContentTypeParser('application/ld+json', { parseAs: 'buffer' }, almostDefaultJsonParser);
 
 		fastify.addHook('onRequest', (request, reply, done) => {
-			reply.header('Access-Control-Allow-Headers', 'Accept');
+			reply.header('Access-Control-Allow-Headers', 'Accept, Signature');
 			reply.header('Access-Control-Allow-Methods', 'GET, OPTIONS');
 			reply.header('Access-Control-Allow-Origin', '*');
 			reply.header('Access-Control-Expose-Headers', 'Vary');
@@ -657,6 +777,10 @@ export class ActivityPubServerService {
 
 			if (this.meta.federation === 'none') {
 				reply.code(403);
+				return;
+			}
+
+			if (!await this.verifyAuthorizedFetch(request, reply)) {
 				return;
 			}
 
@@ -681,7 +805,7 @@ export class ActivityPubServerService {
 				return;
 			}
 
-			reply.header('Cache-Control', 'public, max-age=180');
+			this.setCacheControl(reply, 180);
 			this.setResponseType(request, reply);
 			return this.apRendererService.addContext(await this.apRendererService.renderNote(note, false));
 		});
@@ -692,6 +816,10 @@ export class ActivityPubServerService {
 
 			if (this.meta.federation === 'none') {
 				reply.code(403);
+				return;
+			}
+
+			if (!await this.verifyAuthorizedFetch(request, reply)) {
 				return;
 			}
 
@@ -707,7 +835,7 @@ export class ActivityPubServerService {
 				return;
 			}
 
-			reply.header('Cache-Control', 'public, max-age=180');
+			this.setCacheControl(reply, 180);
 			this.setResponseType(request, reply);
 			return (this.apRendererService.addContext(await this.packActivity(note)));
 		});
@@ -811,6 +939,10 @@ export class ActivityPubServerService {
 				return;
 			}
 
+			if (!await this.verifyAuthorizedFetch(request, reply)) {
+				return;
+			}
+
 			const emoji = await this.emojisRepository.findOneBy({
 				host: IsNull(),
 				name: request.params.emoji,
@@ -821,7 +953,7 @@ export class ActivityPubServerService {
 				return;
 			}
 
-			reply.header('Cache-Control', 'public, max-age=180');
+			this.setCacheControl(reply, 180);
 			this.setResponseType(request, reply);
 			return (this.apRendererService.addContext(await this.apRendererService.renderEmoji(emoji)));
 		});
@@ -830,6 +962,10 @@ export class ActivityPubServerService {
 		fastify.get<{ Params: { like: string; } }>('/likes/:like', async (request, reply) => {
 			if (this.meta.federation === 'none') {
 				reply.code(403);
+				return;
+			}
+
+			if (!await this.verifyAuthorizedFetch(request, reply)) {
 				return;
 			}
 
@@ -847,7 +983,7 @@ export class ActivityPubServerService {
 				return;
 			}
 
-			reply.header('Cache-Control', 'public, max-age=180');
+			this.setCacheControl(reply, 180);
 			this.setResponseType(request, reply);
 			return (this.apRendererService.addContext(await this.apRendererService.renderLike(reaction, note)));
 		});
@@ -856,6 +992,10 @@ export class ActivityPubServerService {
 		fastify.get<{ Params: { follower: string; followee: string; } }>('/follows/:follower/:followee', async (request, reply) => {
 			if (this.meta.federation === 'none') {
 				reply.code(403);
+				return;
+			}
+
+			if (!await this.verifyAuthorizedFetch(request, reply)) {
 				return;
 			}
 
@@ -878,7 +1018,7 @@ export class ActivityPubServerService {
 				return;
 			}
 
-			reply.header('Cache-Control', 'public, max-age=180');
+			this.setCacheControl(reply, 180);
 			this.setResponseType(request, reply);
 			return (this.apRendererService.addContext(this.apRendererService.renderFollow(follower, followee)));
 		});
@@ -887,6 +1027,10 @@ export class ActivityPubServerService {
 		fastify.get<{ Params: { followRequestId: string; } }>('/follows/:followRequestId', async (request, reply) => {
 			if (this.meta.federation === 'none') {
 				reply.code(403);
+				return;
+			}
+
+			if (!await this.verifyAuthorizedFetch(request, reply)) {
 				return;
 			}
 
@@ -918,7 +1062,7 @@ export class ActivityPubServerService {
 				return;
 			}
 
-			reply.header('Cache-Control', 'public, max-age=180');
+			this.setCacheControl(reply, 180);
 			this.setResponseType(request, reply);
 			return (this.apRendererService.addContext(this.apRendererService.renderFollow(follower, followee, this.apRendererService.getLocalFollowRequestActivityId(followRequest))));
 		});

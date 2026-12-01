@@ -45,6 +45,8 @@ import { UserBlockingService } from '@/core/UserBlockingService.js';
 import { ModerationLogService } from '@/core/ModerationLogService.js';
 import { cleanLink } from '@/misc/link-cleaner.js';
 import { trackPromise } from '@/misc/promise-tracker.js';
+import { IdentifiableError } from '@/misc/identifiable-error.js';
+import { isQuote, isRenote } from '@/misc/is-renote.js';
 
 const FAST_URL_TESTER = new RE2('https?:\\/\\/');
 
@@ -193,15 +195,66 @@ export class NoteEditService implements OnApplicationShutdown {
 			throw new NoteEditService.ContainsProhibitedWordsError();
 		}
 
-		// Check blocking
-		if (data.renote && !this.noteEntityService.isQuote(data)) {
-			if (data.renote.userHost === null) {
+		if (data.renote) {
+			if (data.renote.id === targetNote.id) {
+				throw new IdentifiableError('33510210-8452-094c-6227-4a6c05d99f02', `edit failed for ${targetNote.id}: note cannot reference itself`);
+			}
+
+			if (data.renote.id !== targetNote.renoteId) {
+				if (isRenote(data.renote) && !isQuote(data.renote)) {
+					throw new IdentifiableError('fd4cc33e-2a37-48dd-99cc-9b806eb2031a', 'Cannot renote a pure renote');
+				}
+
+				if (
+					data.renote.visibility === 'specified'
+					|| (data.renote.visibility === 'followers' && (data.renote.userId !== user.id || targetNote.visibility === 'public' || targetNote.visibility === 'home'))
+				) {
+					throw new IdentifiableError('be9529e9-fe72-4de0-ae43-0b363c4938af', 'Renote target is not public or home');
+				}
+
 				if (data.renote.userId !== user.id) {
-					const blocked = await this.userBlockingService.checkBlocked(data.renote.userId, user.id);
-					if (blocked) {
-						throw new Error('blocked');
+					if (data.renote.localOnly && user.host != null) {
+						throw new IdentifiableError('12e23cec-edd9-442b-aa48-9c21f0c3b215', 'Remote user cannot renote a local-only note');
+					}
+
+					if (data.renote.userHost === null && !(await this.noteEntityService.isVisibleForMe(data.renote, user.id))) {
+						throw new IdentifiableError('be9529e9-fe72-4de0-ae43-0b363c4938af', 'Cannot renote an invisible note');
+					}
+
+					if (data.renote.userHost === null && await this.userBlockingService.checkBlocked(data.renote.userId, user.id)) {
+						throw new IdentifiableError('b6352a84-e5cd-4b05-a26c-63437a6b98ba', 'Renote target is blocked');
 					}
 				}
+
+				await this.assertNoReferenceLoop(targetNote.id, data.renote, 'renoteId');
+			}
+		}
+
+		if (data.reply) {
+			if (data.reply.id === targetNote.id) {
+				throw new IdentifiableError('33510210-8452-094c-6227-4a6c05d99f02', `edit failed for ${targetNote.id}: note cannot reference itself`);
+			}
+
+			if (data.reply.id !== targetNote.replyId) {
+				if (isRenote(data.reply) && !isQuote(data.reply)) {
+					throw new IdentifiableError('3ac74a84-8fd5-4bb0-870f-01804f82ce15', 'Cannot reply to a pure renote');
+				}
+
+				if (data.reply.userId !== user.id) {
+					if (data.reply.localOnly && user.host != null) {
+						throw new IdentifiableError('12e23cec-edd9-442b-aa48-9c21f0c3b215', 'Remote user cannot reply to a local-only note');
+					}
+
+					if (data.reply.userHost === null && !(await this.noteEntityService.isVisibleForMe(data.reply, user.id))) {
+						throw new IdentifiableError('b98980fa-3780-406c-a935-b6d0eeee10d1', 'Cannot reply to an invisible note');
+					}
+
+					if (data.reply.userHost === null && await this.userBlockingService.checkBlocked(data.reply.userId, user.id)) {
+						throw new IdentifiableError('b6352a84-e5cd-4b05-a26c-63437a6b98ba', 'Reply target is blocked');
+					}
+				}
+
+				await this.assertNoReferenceLoop(targetNote.id, data.reply, 'replyId');
 			}
 		}
 
@@ -444,6 +497,40 @@ export class NoteEditService implements OnApplicationShutdown {
 		if (note.text == null && note.cw == null) return;
 
 		await this.searchService.indexNote(note);
+	}
+
+	@bindThis
+	private async assertNoReferenceLoop(
+		targetId: MiNote['id'],
+		startNode: MiNote,
+		field: 'renoteId' | 'replyId',
+		maxDepth = 64,
+	): Promise<void> {
+		if (startNode.id === targetId) {
+			throw new IdentifiableError('33510210-8452-094c-6227-4a6c05d99f02', `edit failed for ${targetId}: note cannot reference itself`);
+		}
+
+		const visited = new Set<string>([targetId, startNode.id]);
+		let nextId = startNode[field];
+		let depth = 0;
+
+		while (nextId != null) {
+			if (visited.has(nextId)) {
+				throw new IdentifiableError('ea93b7c2-3d6c-4e10-946b-00d50b1a75cb', `edit failed for ${targetId}: circular note reference`);
+			}
+			if (depth >= maxDepth) {
+				throw new IdentifiableError('ea93b7c2-3d6c-4e10-946b-00d50b1a75cb', `edit failed for ${targetId}: reference chain depth exceeded`);
+			}
+
+			visited.add(nextId);
+			depth++;
+
+			const next = await this.notesRepository.findOne({
+				where: { id: nextId },
+				select: field === 'renoteId' ? { renoteId: true } : { replyId: true },
+			});
+			nextId = next?.[field] ?? null;
+		}
 	}
 
 	@bindThis

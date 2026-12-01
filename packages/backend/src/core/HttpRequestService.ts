@@ -19,12 +19,14 @@ import { StatusError } from '@/misc/status-error.js';
 import { bindThis } from '@/decorators.js';
 import { validateContentTypeSetAsActivityPub } from '@/core/activitypub/misc/validator.js';
 import { assertActivityMatchesUrl, FetchAllowSoftFailMask } from '@/core/activitypub/misc/check-against-url.js';
+import { assertApUrl } from '@/core/activitypub/misc/assert-ap-url.js';
 import type { IObject } from '@/core/activitypub/type.js';
 import type { BodyInit, Response } from 'node-fetch';
 import type { URL } from 'node:url';
 
 export type HttpRequestSendOptions = {
 	throwErrorWhenResponseNotOk: boolean;
+	followRedirects?: boolean;
 	validators?: ((res: Response) => void)[];
 };
 
@@ -259,6 +261,8 @@ export class HttpRequestService {
 
 	@bindThis
 	public async getActivityJson(url: string, isLocalAddressAllowed = false, allowSoftfail: FetchAllowSoftFailMask = FetchAllowSoftFailMask.Strict): Promise<IObject> {
+		assertApUrl(url);
+
 		const res = await this.send(url, {
 			method: 'GET',
 			headers: {
@@ -273,6 +277,9 @@ export class HttpRequestService {
 		});
 
 		const finalUrl = res.url; // redirects may have been involved
+		if (finalUrl) {
+			assertApUrl(finalUrl);
+		}
 		const activity = await res.json() as IObject;
 
 		assertActivityMatchesUrl(url, activity, finalUrl, allowSoftfail);
@@ -322,10 +329,12 @@ export class HttpRequestService {
 		} = {},
 		extra: HttpRequestSendOptions = {
 			throwErrorWhenResponseNotOk: true,
+			followRedirects: true,
 			validators: [],
 		},
 	): Promise<Response> {
 		const timeout = args.timeout ?? 5000;
+		const followRedirects = extra.followRedirects ?? true;
 
 		const controller = new AbortController();
 		setTimeout(() => {
@@ -344,10 +353,13 @@ export class HttpRequestService {
 			size: args.size ?? 10 * 1024 * 1024,
 			agent: (url) => this.getAgentByUrl(url, false, isLocalAddressAllowed),
 			signal: controller.signal,
+			redirect: followRedirects ? 'follow' : 'manual',
 		});
 
 		if (!res.ok && extra.throwErrorWhenResponseNotOk) {
-			throw new StatusError(`${res.status} ${res.statusText}`, res.status, res.statusText);
+			if (followRedirects || !(res.status >= 300 && res.status <= 399)) {
+				throw new StatusError(`${res.status} ${res.statusText}`, res.status, res.statusText);
+			}
 		}
 
 		if (res.ok) {

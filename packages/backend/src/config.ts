@@ -118,6 +118,7 @@ type Source = {
 	mediaProxy?: string;
 	mediaProxyKey?: string;
 	proxyRemoteFiles?: boolean;
+	authorizedFetch?: boolean;
 	videoThumbnailGenerator?: string;
 
 	perChannelMaxNoteCacheCount?: number;
@@ -220,6 +221,7 @@ export type Config = {
 	mediaProxy: string;
 	mediaProxyKey: string;
 	externalMediaProxyEnabled: boolean;
+	authorizedFetch: boolean;
 	videoThumbnailGenerator: string | null;
 	redis: RedisOptionsResolved;
 	redisForPubsub: RedisOptionsResolved;
@@ -353,6 +355,7 @@ export function loadConfig(): Config {
 		mediaProxy: externalMediaProxy ?? internalMediaProxy,
 		mediaProxyKey: md5(config.mediaProxyKey ?? 'misskey'),
 		externalMediaProxyEnabled: externalMediaProxy !== null && externalMediaProxy !== internalMediaProxy,
+		authorizedFetch: !!config.authorizedFetch,
 		videoThumbnailGenerator: config.videoThumbnailGenerator ?
 			config.videoThumbnailGenerator.endsWith('/') ? config.videoThumbnailGenerator.substring(0, config.videoThumbnailGenerator.length - 1) : config.videoThumbnailGenerator
 			: null,

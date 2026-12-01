@@ -501,6 +501,10 @@ export class NoteCreateService implements OnApplicationShutdown {
 		}
 
 		if (data.renote) {
+			if (isRenote(data.renote) && !isQuote(data.renote)) {
+				throw new IdentifiableError('bde24c37-121f-4e7d-980d-cec52f599f02', 'Cannot renote pure renote');
+			}
+
 			switch (data.renote.visibility) {
 				case 'public':
 					// public noteは無条件にrenote可能
@@ -527,25 +531,45 @@ export class NoteCreateService implements OnApplicationShutdown {
 					throw new Error('Renote target is not public or home');
 			}
 
+			if (data.renote.userId !== user.id) {
+				if (data.renote.localOnly && user.host != null) {
+					throw new IdentifiableError('12e23cec-edd9-442b-aa48-9c21f0c3b215', 'Remote user cannot renote a local-only note');
+				}
+
+				if (data.renote.userHost === null && !(await this.noteEntityService.isVisibleForMe(data.renote, user.id))) {
+					throw new IdentifiableError('be9529e9-fe72-4de0-ae43-0b363c4938af', 'Cannot renote an invisible note');
+				}
+
+				if (data.renote.userHost === null && await this.userBlockingService.checkBlocked(data.renote.userId, user.id)) {
+					throw new Error('blocked');
+				}
+			}
+
 			// ローカルのみをRenoteしたらローカルのみにする
 			if (data.renote.localOnly && data.channel == null) {
 				data.localOnly = true;
 			}
 		}
 
-		// Check blocking
-		if (this.isRenote(data) && !this.isQuote(data)) {
-			if (data.renote.userHost === null) {
-				if (data.renote.userId !== user.id) {
-					const blocked = await this.userBlockingService.checkBlocked(data.renote.userId, user.id);
-					if (blocked) {
-						throw new Error('blocked');
-					}
+		if (data.reply) {
+			if (isRenote(data.reply) && !isQuote(data.reply)) {
+				throw new IdentifiableError('f089e4e2-c0e7-4f60-8a23-e5a6bf786b36', 'Cannot reply to pure renote');
+			}
+
+			if (data.reply.userId !== user.id) {
+				if (data.reply.localOnly && user.host != null) {
+					throw new IdentifiableError('12e23cec-edd9-442b-aa48-9c21f0c3b215', 'Remote user cannot reply to a local-only note');
+				}
+
+				if (data.reply.userHost === null && !(await this.noteEntityService.isVisibleForMe(data.reply, user.id))) {
+					throw new IdentifiableError('11cd37b3-a411-4f77-8633-c580ce6a8dce', 'Cannot reply to an invisible note');
+				}
+
+				if (data.reply.userHost === null && await this.userBlockingService.checkBlocked(data.reply.userId, user.id)) {
+					throw new Error('blocked');
 				}
 			}
-		}
 
-		if (data.reply) {
 			switch (data.reply.visibility) {
 				case 'public':
 					// public noteは無条件にreply可能

@@ -199,6 +199,9 @@ export class ApInboxService {
 
 		const note = await this.apNoteService.fetchNote(targetUri);
 		if (!note) return `skip: target note not found ${targetUri}`;
+		if (note.userHost === null && note.localOnly) {
+			return `skip: cannot react to local-only note ${targetUri}`;
+		}
 
 		await this.apNoteService.extractEmojis(activity.tag ?? [], actor.host).catch(() => null);
 
@@ -771,6 +774,9 @@ export class ApInboxService {
 
 		const note = await this.apNoteService.fetchNote(targetUri);
 		if (!note) return `skip: target note not found ${targetUri}`;
+		if (note.userHost === null && note.localOnly) {
+			return `skip: cannot react to local-only note ${targetUri}`;
+		}
 
 		await this.reactionService.delete(actor, note).catch(e => {
 			if (e.id === '60527ec9-b4cb-4a88-a6bd-32d3ad26817d') return;

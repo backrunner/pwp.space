@@ -38,6 +38,7 @@ import { RoleService } from '@/core/RoleService.js';
 import { DriveFileEntityService } from '@/core/entities/DriveFileEntityService.js';
 import type { AccountMoveService } from '@/core/AccountMoveService.js';
 import { checkHttps } from '@/misc/check-https.js';
+import { assertApUrl } from '../misc/assert-ap-url.js';
 import { getApId, getApType, getOneApHrefNullable, isActor, isCollection, isCollectionOrOrderedCollection, isPropertyValue } from '../type.js';
 import { extractApHashtags } from './tag.js';
 import type { OnModuleInit } from '@nestjs/common';
@@ -136,6 +137,7 @@ export class ApPersonService implements OnModuleInit {
 	 */
 	@bindThis
 	private validateActor(x: IObject, uri: string): IActor {
+		assertApUrl(uri);
 		const expectHost = this.utilityService.punyHost(uri);
 
 		if (!isActor(x)) {
@@ -145,10 +147,12 @@ export class ApPersonService implements OnModuleInit {
 		if (!(typeof x.id === 'string' && x.id.length > 0)) {
 			throw new Error('invalid Actor: wrong id');
 		}
+		assertApUrl(x.id);
 
 		if (!(typeof x.inbox === 'string' && x.inbox.length > 0)) {
 			throw new Error('invalid Actor: wrong inbox');
 		}
+		assertApUrl(x.inbox);
 
 		if (this.utilityService.punyHost(x.inbox) !== expectHost) {
 			throw new Error('invalid Actor: inbox has different host');
@@ -157,7 +161,16 @@ export class ApPersonService implements OnModuleInit {
 		const sharedInboxObject = x.sharedInbox ?? (x.endpoints ? x.endpoints.sharedInbox : undefined);
 		if (sharedInboxObject != null) {
 			const sharedInbox = getApId(sharedInboxObject);
-			if (!(typeof sharedInbox === 'string' && sharedInbox.length > 0 && new URL(sharedInbox).host === expectHost)) {
+			let sharedInboxValid = typeof sharedInbox === 'string' && sharedInbox.length > 0;
+			if (sharedInboxValid) {
+				try {
+					assertApUrl(sharedInbox);
+					sharedInboxValid = this.utilityService.punyHost(sharedInbox) === expectHost;
+				} catch {
+					sharedInboxValid = false;
+				}
+			}
+			if (!sharedInboxValid) {
 				this.logger.warn(`invalid Actor: skipping wrong shared inbox, expected host: ${expectHost}, actual URL: ${sharedInbox}`);
 				x.sharedInbox = undefined;
 				if (x.endpoints?.sharedInbox) {
@@ -166,11 +179,12 @@ export class ApPersonService implements OnModuleInit {
 			}
 		}
 
-		for (const collection of ['outbox', 'followers', 'following'] as (keyof IActor)[]) {
+		for (const collection of ['outbox', 'followers', 'following', 'featured'] as (keyof IActor)[]) {
 			const xCollection = (x as IActor)[collection];
 			if (xCollection != null) {
 				const collectionUri = getApId(xCollection);
 				if (typeof collectionUri === 'string' && collectionUri.length > 0) {
+					assertApUrl(collectionUri);
 					if (this.utilityService.punyHost(collectionUri) !== expectHost) {
 						throw new Error(`invalid Actor: ${collection} has different host`);
 					}
@@ -327,8 +341,8 @@ export class ApPersonService implements OnModuleInit {
 
 		const [followingVisibility, followersVisibility] = await Promise.all(
 			[
-				this.isPublicCollection(person.following, resolver),
-				this.isPublicCollection(person.followers, resolver),
+				this.isPublicCollection(person.following, resolver, person.id),
+				this.isPublicCollection(person.followers, resolver, person.id),
 			].map((p): Promise<'public' | 'private'> => p
 				.then(isPublic => isPublic ? 'public' : 'private')
 				.catch(err => {
@@ -523,8 +537,8 @@ export class ApPersonService implements OnModuleInit {
 
 		const [followingVisibility, followersVisibility] = await Promise.all(
 			[
-				this.isPublicCollection(person.following, resolver),
-				this.isPublicCollection(person.followers, resolver),
+				this.isPublicCollection(person.following, resolver, exist.uri ?? person.id),
+				this.isPublicCollection(person.followers, resolver, exist.uri ?? person.id),
 			].map((p): Promise<'public' | 'private' | undefined> => p
 				.then(isPublic => isPublic ? 'public' : 'private')
 				.catch(err => {
@@ -712,7 +726,7 @@ export class ApPersonService implements OnModuleInit {
 		const _resolver = resolver ?? await this.apResolverService.createResolver();
 
 		// Resolve to (Ordered)Collection Object
-		const collection = await _resolver.resolveCollection(user.featured);
+		const collection = await _resolver.resolveCollection(user.featured, user.uri ?? undefined);
 		if (!isCollectionOrOrderedCollection(collection)) throw new Error('Object is not Collection or OrderedCollection');
 
 		// Resolve to Object(may be Note) arrays
@@ -796,9 +810,9 @@ export class ApPersonService implements OnModuleInit {
 	}
 
 	@bindThis
-	private async isPublicCollection(collection: string | ICollection | IOrderedCollection | undefined, resolver: Resolver): Promise<boolean> {
+	private async isPublicCollection(collection: string | ICollection | IOrderedCollection | undefined, resolver: Resolver, expectedOriginUri?: string): Promise<boolean> {
 		if (collection) {
-			const resolved = await resolver.resolveCollection(collection);
+			const resolved = await resolver.resolveCollection(collection, expectedOriginUri);
 			if (resolved.first || (resolved as ICollection).items || (resolved as IOrderedCollection).orderedItems) {
 				return true;
 			}

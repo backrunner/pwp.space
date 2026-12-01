@@ -804,9 +804,32 @@ export default class extends Endpoint<typeof meta, typeof paramDef> { // eslint-
 			const after = await this.metaService.fetch(true);
 
 			this.moderationLogService.log(me, 'updateServerSettings', {
-				before,
-				after,
+				before: sanitizeMetaForModerationLog(before),
+				after: sanitizeMetaForModerationLog(after),
 			});
 		});
 	}
+}
+
+const META_SECRET_FIELDS = [
+	'hcaptchaSecretKey',
+	'mcaptchaSecretKey',
+	'recaptchaSecretKey',
+	'turnstileSecretKey',
+	'sensitiveMediaDetectionApiKey',
+	'smtpPass',
+	'swPrivateKey',
+	'deeplAuthKey',
+	'objectStorageAccessKey',
+	'objectStorageSecretKey',
+	'verifymailAuthKey',
+	'truemailAuthKey',
+] as const;
+
+export function sanitizeMetaForModerationLog(meta: MiMeta): MiMeta {
+	const sanitized = { ...meta };
+	for (const key of META_SECRET_FIELDS) {
+		sanitized[key] = meta[key] ? '<redacted>' : null;
+	}
+	return sanitized;
 }

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+import { randomUUID } from 'node:crypto';
 import * as WebSocket from 'ws';
 import promiseLimit from 'promise-limit';
 import { ContextIdFactory, ModuleRef, REQUEST } from '@nestjs/core';
@@ -47,6 +48,8 @@ import type { EventEmitter } from 'events';
 const MAX_CHANNELS_PER_CONNECTION = 32;
 const MAX_SUBSCRIBING_NOTES_PER_CONNECTION = 1536;
 const MAX_BUFFERED_AMOUNT_PER_CONNECTION = 1024 * 1024 * 8; // 8MiB
+const DEFAULT_MESSAGE_BURST = 1024;
+const DEFAULT_MESSAGE_REFILL_PER_SEC = 68;
 
 /**
  * Main stream connection
@@ -70,6 +73,11 @@ export default class Connection {
 	public userIdsWhoMeMutingRenotes: Set<string> = new Set();
 	public userMutedInstances: Set<string> = new Set();
 	private fetchIntervalId: NodeJS.Timeout | null = null;
+	private closingConnection = false;
+	private readonly messageBurst: number;
+	private readonly messageRefillPerSec: number;
+	private messageTokens: number;
+	private lastTokenRefillAt = Date.now();
 
 	constructor(
 		private moduleRef: ModuleRef,
@@ -84,6 +92,9 @@ export default class Connection {
 	) {
 		if (request.user) this.user = request.user;
 		if (request.token) this.token = request.token;
+		this.messageBurst = request.messageRateLimit?.burst ?? DEFAULT_MESSAGE_BURST;
+		this.messageRefillPerSec = request.messageRateLimit?.refillPerSec ?? DEFAULT_MESSAGE_REFILL_PER_SEC;
+		this.messageTokens = this.messageBurst;
 	}
 
 	@bindThis
@@ -132,11 +143,33 @@ export default class Connection {
 		this.subscriber = subscriber;
 
 		this.wsConnection = wsConnection;
-		this.wsConnection.on('message', data => this.messageQueue(() => this.onWsConnectionMessage(data)));
+		this.wsConnection.on('message', data => {
+			if (!this.consumeMessageToken()) return;
+			this.messageQueue(() => this.onWsConnectionMessage(data));
+		});
 
 		this.subscriber.on('broadcast', data => {
 			this.onBroadcastMessage(data);
 		});
+	}
+
+	@bindThis
+	private consumeMessageToken(): boolean {
+		if (this.closingConnection) return false;
+
+		const now = Date.now();
+		const elapsedSec = Math.max(0, (now - this.lastTokenRefillAt) / 1000);
+		this.lastTokenRefillAt = now;
+		this.messageTokens = Math.min(this.messageBurst, this.messageTokens + elapsedSec * this.messageRefillPerSec);
+
+		if (this.messageTokens < 1) {
+			this.closingConnection = true;
+			this.wsConnection.close(1008, 'Disconnected - too many requests');
+			return false;
+		}
+
+		this.messageTokens -= 1;
+		return true;
 	}
 
 	/**
@@ -144,7 +177,7 @@ export default class Connection {
 	 */
 	@bindThis
 	private async onWsConnectionMessage(data: WebSocket.RawData) {
-		if (this.wsConnection.readyState !== WebSocket.WebSocket.OPEN) return;
+		if (this.closingConnection || this.wsConnection.readyState !== WebSocket.WebSocket.OPEN) return;
 
 		let obj: JsonObject;
 
@@ -247,10 +280,20 @@ export default class Connection {
 		// TODO: ugcVisibilityForVisitor が local の場合の扱いを NoteEntityService.shouldHideNote と揃える
 		if (this.user == null && this.meta.ugcVisibilityForVisitor === 'none') return;
 
+		let body = data.body.body;
+		if (data.type === 'pollVoted' && data.body.body.userId !== this.user?.id) {
+			// Mask other voters' userId with a per-delivery ephemeral id so clients
+			// cannot identify voters while duplicate client listeners still dedup this frame.
+			body = {
+				...data.body.body,
+				userId: `anonymous:${randomUUID()}`,
+			};
+		}
+
 		this.sendMessageToWs('noteUpdated', {
 			id: data.body.id,
 			type: data.type,
-			body: data.body.body,
+			body,
 		});
 	}
 
@@ -435,4 +478,8 @@ export default class Connection {
 export interface ConnectionRequest {
 	user: MiUser | null | undefined,
 	token: MiAccessToken | null | undefined,
+	messageRateLimit?: {
+		burst: number,
+		refillPerSec: number,
+	},
 }

@@ -16,7 +16,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 	<MkKeyValue>
 		<template #key>{{ i18n.ts.description }}</template>
-		<template #value><div v-html="instance.description"></div></template>
+		<!-- eslint-disable-next-line vue/no-v-html -->
+		<template #value><div v-html="instance.description ? sanitizeHtml(instance.description) : ''"></div></template>
 	</MkKeyValue>
 
 	<FormSection>
@@ -25,7 +26,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 				<template #key>Misskey</template>
 				<template #value>{{ version }}</template>
 			</MkKeyValue>
-			<div v-html="i18n.tsx.poweredByMisskeyDescription({ name: instance.name ?? host })">
+			<!-- eslint-disable-next-line vue/no-v-html -->
+			<div v-html="sanitizeHtml(i18n.tsx.poweredByMisskeyDescription({ name: instance.name ?? host }))">
 			</div>
 			<FormLink to="/about-misskey">
 				<template #icon><i class="ti ti-info-circle"></i></template>
@@ -76,7 +78,8 @@ SPDX-License-Identifier: AGPL-3.0-only
 					<template #label>{{ i18n.ts.serverRules }}</template>
 					<ol class="_gaps_s" :class="$style.rules">
 						<li v-for="item in instance.serverRules" :key="item" :class="$style.rule">
-							<div :class="$style.ruleText" v-html="item"></div>
+							<!-- eslint-disable-next-line vue/no-v-html -->
+							<div :class="$style.ruleText" v-html="sanitizeHtml(item)"></div>
 						</li>
 					</ol>
 				</MkFolder>
@@ -126,6 +129,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 </template>
 
 <script lang="ts" setup>
+import sanitizeHtml from 'sanitize-html';
 import { host, version } from '@@/js/config.js';
 import { i18n } from '@/i18n.js';
 import { instance } from '@/instance.js';

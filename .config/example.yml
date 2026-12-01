@@ -423,6 +423,12 @@ proxyBypassHosts:
 #mediaProxy: https://example.com/proxy
 #mediaProxyKey: misskey
 
+# Authorized Fetch (Secure Mode)
+# Require valid HTTP Signatures on inbound ActivityPub GET requests (except publickey & system actors)
+# and reject fetches from blocked/disallowed instances. Keep signToActivityPubGet enabled in admin settings
+# when enabling this option.
+#authorizedFetch: false
+
 # Movie Thumbnail Generation URL
 # There is no reference implementation.
 # For example, Misskey will point to the following URL:

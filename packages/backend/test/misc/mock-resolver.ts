@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+import { URL, domainToASCII } from 'node:url';
 import type { Config } from '@/config.js';
 import type { ApDbResolverService } from '@/core/activitypub/ApDbResolverService.js';
 import type { ApRendererService } from '@/core/activitypub/ApRendererService.js';
@@ -41,7 +42,18 @@ export class MockResolver extends Resolver {
 			{} as PollsRepository,
 			{} as NoteReactionsRepository,
 			{} as FollowRequestsRepository,
-			{} as UtilityService,
+			{
+				toPuny(host: string): string {
+					return domainToASCII(host.toLowerCase());
+				},
+				extractDbHost(uri: string): string {
+					return domainToASCII(new URL(uri).host.toLowerCase());
+				},
+				punyHost(url: string): string {
+					const urlObj = new URL(url);
+					return `${domainToASCII(urlObj.hostname.toLowerCase())}${urlObj.port.length > 0 ? ':' + urlObj.port : ''}`;
+				},
+			} as unknown as UtilityService,
 			{} as SystemAccountService,
 			{} as ApRequestService,
 			{} as HttpRequestService,

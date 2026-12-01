@@ -4,6 +4,7 @@
  */
 
 import bcrypt from 'bcryptjs';
+import ms from 'ms';
 import * as OTPAuth from 'otpauth';
 import { Inject, Injectable } from '@nestjs/common';
 import type { UserProfilesRepository } from '@/models/_.js';
@@ -15,6 +16,12 @@ import { UserAuthService } from '@/core/UserAuthService.js';
 
 export const meta = {
 	requireCredential: true,
+
+	limit: {
+		duration: ms('1hour'),
+		max: 10,
+		minInterval: ms('1sec'),
+	},
 
 	secure: true,
 

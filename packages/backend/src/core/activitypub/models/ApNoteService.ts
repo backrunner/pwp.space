@@ -27,6 +27,7 @@ import { UtilityService } from '@/core/UtilityService.js';
 import { bindThis } from '@/decorators.js';
 import { checkHttps } from '@/misc/check-https.js';
 import { IdentifiableError } from '@/misc/identifiable-error.js';
+import { assertApUrl } from '@/core/activitypub/misc/assert-ap-url.js';
 import { getOneApId, getApId, getOneApHrefNullable, validPost, isEmoji, getApType } from '../type.js';
 import { ApLoggerService } from '../ApLoggerService.js';
 import { ApMfmService } from '../ApMfmService.js';
@@ -89,6 +90,12 @@ export class ApNoteService {
 
 	@bindThis
 	public validateNote(object: IObject, uri: string, actor?: MiRemoteUser): Error | null {
+		try {
+			assertApUrl(uri);
+		} catch (err) {
+			return err instanceof Error ? err : new Error(String(err));
+		}
+
 		const expectHost = this.utilityService.extractDbHost(uri);
 		const apType = getApType(object);
 
