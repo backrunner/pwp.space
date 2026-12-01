@@ -36,15 +36,15 @@ allowBuilds:
 minimumReleaseAge: 10080 # delay 7days to mitigate supply-chain attack
 minimumReleaseAgeExclude:
   # Explicit toolchain upgrade; retain the default age policy for other packages.
-  - pnpm@12.14.0
-  - '@pnpm/exe.darwin-arm64@12.14.0'
-  - '@pnpm/exe.darwin-x64@12.14.0'
-  - '@pnpm/exe.linux-arm64@12.14.0'
-  - '@pnpm/exe.linux-arm64-musl@12.14.0'
-  - '@pnpm/exe.linux-x64@12.14.0'
-  - '@pnpm/exe.linux-x64-musl@12.14.0'
-  - '@pnpm/exe.win32-arm64@12.14.0'
-  - '@pnpm/exe.win32-x64@12.14.0'
+  - pnpm@12.20.0
+  - '@pnpm/exe.darwin-arm64@12.20.0'
+  - '@pnpm/exe.darwin-x64@12.20.0'
+  - '@pnpm/exe.linux-arm64@12.20.0'
+  - '@pnpm/exe.linux-arm64-musl@12.20.0'
+  - '@pnpm/exe.linux-x64@12.20.0'
+  - '@pnpm/exe.linux-x64-musl@12.20.0'
+  - '@pnpm/exe.win32-arm64@12.20.0'
+  - '@pnpm/exe.win32-x64@12.20.0'
   - '@misskey-dev/*'
   - '@syuilo/aiscript'
   - buraha
@@ -63,12 +63,15 @@ minimumReleaseAgeExclude:
   - slacc-linux-x64-musl
   - slacc-win32-arm64-msvc
   - slacc-win32-x64-msvc
+  - '@nestjs/common@12.4.2'
+  - '@nestjs/core@12.4.2'
+  - '@nestjs/testing@12.4.2'
 overrides:
   '@aiscript-dev/aiscript-languageserver': '-'
   chokidar: 5.0.0
   lodash: 4.18.1
-  undici@^7: 7.29.1
-  undici@^6: 6.28.1
+  undici@^7: 7.30.1
+  undici@^6: 6.29.1
   '@tabler/icons-webfont>sharp': '-'
 engineStrict: true
 saveExact: true

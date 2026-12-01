@@ -402,6 +402,11 @@ export class SignupApiService {
 
 		const code = body['code'];
 
+		if (typeof code !== 'string') {
+			reply.code(400);
+			return;
+		}
+
 		const instance = await this.metaService.fetch(true);
 
 		try {

@@ -93,6 +93,18 @@ describe('Drive', () => {
 		assert.strictEqual(proxyUrl.searchParams.get('sign'), getProxySign(file.body.url, config.mediaProxyKey, origin));
 	});
 
+	test('存在しないフォルダを指定するとエラーになる', async () => {
+		const existing = await uploadFile(alice);
+		assert.strictEqual(existing.status, 200);
+
+		for (const force of [true, false]) {
+			const res = await uploadFile(alice, { folderId: '0000000000000000', force });
+
+			assert.strictEqual(res.status, 400);
+			assert.strictEqual(castAsError(res.body as any).error.id, 'b9adda75-abe9-4c6d-bf12-b5575833960d');
+		}
+	});
+
 	test('添付ノート一覧を取得できる', async () => {
 		const ids = (await Promise.all([uploadFile(alice), uploadFile(alice), uploadFile(alice)])).map(elm => elm.body!.id);
 

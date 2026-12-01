@@ -110,16 +110,23 @@ async function respondToAsset(ev: FetchEvent): Promise<Response> {
 }
 
 globalThis.addEventListener('install', ev => {
-	// Opt out of Chromium ServiceWorkerAutoPreload (issues.chromium.org/466790291).
+	// Opt out of Chromium ServiceWorkerAutoPreload (issues.chromium.org/466790291)
+	// and bypass the SW fetch handler for requests we never intercept.
 	if ('addRoutes' in ev && 'URLPattern' in globalThis) {
-		// @ts-expect-error Experimental API is not in the worker type definitions.
-		ev.addRoutes({
-			condition: {
-				// @ts-expect-error Experimental API is not in the worker type definitions.
-				urlPattern: new URLPattern({}),
-			},
+		const addRoutes = (rules: unknown) => (ev.addRoutes as (rules: unknown) => Promise<void>).call(ev, rules);
+		const anyUrl = new URLPattern({});
+		const viteAssetUrl = new URLPattern({ pathname: '/vite/*' });
+
+		ev.waitUntil(addRoutes([
+			{ condition: { requestMode: 'navigate' }, source: 'fetch-event' },
+			{ condition: { urlPattern: viteAssetUrl, requestMethod: 'GET' }, source: 'fetch-event' },
+			{ condition: { urlPattern: anyUrl }, source: 'network' },
+		]).catch(() => addRoutes({
+			condition: { urlPattern: anyUrl },
 			source: 'fetch-event',
-		});
+		})).catch(() => {
+			// Do not block installation if static routing fails.
+		}));
 	}
 	// Do not skipWaiting: a breaking worker update must not take over running clients.
 });
