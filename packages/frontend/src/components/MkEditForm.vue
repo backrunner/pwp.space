@@ -349,10 +349,14 @@ function updateFileName(file: Misskey.entities.DriveFile, name: Misskey.entities
 	files.value[files.value.findIndex(x => x.id === file.id)].name = name;
 }
 
-function clear() {
+function clear(options: { resetHashtags?: boolean } = {}) {
 	text.value = '';
 	files.value = [];
 	quoteId.value = null;
+	if (options.resetHashtags) {
+		hashtags.value = '';
+		withHashtags.value = false;
+	}
 }
 
 const isResizing = ref(false);
@@ -764,7 +768,7 @@ function showOtherSettings() {
 				text: i18n.ts.resetAreYouSure,
 			});
 			if (canceled) return;
-			clear();
+			clear({ resetHashtags: true });
 		},
 	}] satisfies MenuItem[];
 

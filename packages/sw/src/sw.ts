@@ -118,7 +118,7 @@ globalThis.addEventListener('install', ev => {
 		const viteAssetUrl = new URLPattern({ pathname: '/vite/*' });
 
 		ev.waitUntil(addRoutes([
-			{ condition: { requestMode: 'navigate' }, source: 'fetch-event' },
+			{ condition: { requestMode: 'navigate', requestMethod: 'GET' }, source: 'fetch-event' },
 			{ condition: { urlPattern: viteAssetUrl, requestMethod: 'GET' }, source: 'fetch-event' },
 			{ condition: { urlPattern: anyUrl }, source: 'network' },
 		]).catch(() => addRoutes({
@@ -147,6 +147,8 @@ globalThis.addEventListener('activate', ev => {
 });
 
 globalThis.addEventListener('fetch', ev => {
+	if (ev.request.method !== 'GET') return;
+
 	if (isImmutableAsset(ev.request)) {
 		ev.respondWith(respondToAsset(ev));
 		return;

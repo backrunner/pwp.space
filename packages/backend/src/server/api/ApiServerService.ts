@@ -22,6 +22,8 @@ import { SigninWithPasskeyApiService } from './SigninWithPasskeyApiService.js';
 import type { FastifyInstance, FastifyPluginOptions } from 'fastify';
 
 const logger = new Logger('ApiServerService', 'cyan');
+const MULTIPART_MAX_FIELDS = 16;
+const MULTIPART_MAX_FIELD_SIZE = 16 * 1024;
 
 @Injectable()
 export class ApiServerService {
@@ -56,6 +58,9 @@ export class ApiServerService {
 			limits: {
 				fileSize: this.config.maxFileSize,
 				files: 1,
+				fields: MULTIPART_MAX_FIELDS,
+				fieldSize: MULTIPART_MAX_FIELD_SIZE,
+				parts: MULTIPART_MAX_FIELDS + 1,
 			},
 		});
 
